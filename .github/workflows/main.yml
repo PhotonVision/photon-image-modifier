@@ -12,7 +12,7 @@ concurrency:
 
 jobs:
   build:
-    runs-on: ubuntu-24.04-arm
+    runs-on: ubuntu-26.04-arm
     strategy:
       fail-fast: false
       matrix:
@@ -47,7 +47,7 @@ jobs:
             script: ./install_opi5_armbian.sh
             base_image: https://github.com/PhotonVision/opi-image-generator/releases/download/v2027.0.0/Armbian-unofficial_26.5.2_Orangepi5_trixie_vendor_6.1.115_minimal.img.xz
             root_location: "partition=1"
-            shrink_image: "no"
+            shrink_image: "yes"
             use_cache: "no"
           - name: opi5b
             script: ./install_opi5_armbian.sh
@@ -111,7 +111,7 @@ jobs:
         echo "$json_string" > image-metadata.json
 
     - name: Install dependencies and build image
-      uses: photonvision/photon-image-runner@v2.0.0
+      uses: photonvision/photon-image-runner@v2.1.0
       id: install_deps
       env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -174,7 +174,7 @@ jobs:
 
   release:
     needs: [build]
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     steps:
       # Download literally every single artifact
       - uses: actions/download-artifact@v8
