@@ -44,6 +44,16 @@ rm -rf /usr/lib/firmware/radeon
 echo "=== Space after pre-cleanup ==="
 df -h
 
+# The image runner mounts /run as tmpfs. Keep downloaded packages and
+# mkinitramfs scratch files there instead of competing with the root filesystem.
+build_tmp=$(mktemp -d /run/photonvision-build.XXXXXX)
+trap 'rm -rf -- "$build_tmp"' EXIT
+chmod 755 "$build_tmp"
+mkdir "$build_tmp/archives"
+export TMPDIR="$build_tmp"
+export APT_CONFIG="$build_tmp/apt.conf"
+printf 'Dir::Cache::archives "%s/archives";\n' "$build_tmp" > "$APT_CONFIG"
+
 # START 26.04 UPGRADE HACK
 # Pre-configure grub to avoid interactive prompts in chroot
 debconf-set-selections <<< "grub-efi-arm64 grub-efi/install_devices multiselect"
@@ -55,18 +65,24 @@ sed -i 's/noble/resolute/g' /etc/apt/sources.list.d/ubuntu.sources 2>/dev/null |
 sed -i 's/noble/resolute/g' /etc/apt/sources.list 2>/dev/null || true
 DEBIAN_FRONTEND=noninteractive apt-get -y update
 DEBIAN_FRONTEND=noninteractive apt-get -o Dpkg::Options::="--force-overwrite" -y upgrade || true
-DEBIAN_FRONTEND=noninteractive apt-get -o Dpkg::Options::="--force-overwrite" -y dist-upgrade || true
+# Resolute splits linux-firmware into per-vendor packages. Keep Qualcomm and
+# common USB/network firmware, not the full set of firmware dependencies.
+DEBIAN_FRONTEND=noninteractive apt-get -o Dpkg::Options::="--force-overwrite" \
+    -y --no-install-recommends dist-upgrade linux-firmware- linux-firmware-minimal \
+    linux-firmware-{broadcom-wireless,mediatek,misc,qualcomm-graphics,qualcomm-misc,qualcomm-wireless,realtek} || true
 # Remove dragonwing initramfs hook that fails in chroot
 rm -f /usr/share/initramfs-tools/hooks/linux-firmware-dragonwing
 # Fix dpkg state after upgrade (some pkg configs fail in chroot)
 dpkg --configure -a 2>/dev/null || true
-apt-get --fix-broken install -y 2>/dev/null || true
-# Regenerate grub.cfg now that the kernel/initramfs are actually in place
-# (the kernel postinst ran before the initramfs existed, so grub.cfg has no entries)
-update-grub 2>/dev/null || true
-apt autoremove --purge -y
-# Remove old 24.04 kernels, keep the new 26.04 one(s)
-dpkg -l | awk '/^ii.*linux-(image|headers|modules)/{print $2}' | sort -V | head -n -1 | xargs apt-get purge --yes 2>/dev/null || true
+DEBIAN_FRONTEND=noninteractive apt-get --fix-broken install -y
+apt-get autoremove --purge -y
+
+# Keep the latest QCOM kernel and its modules, as well as the tracking metapackage.
+old_images=$(dpkg-query -W -f='${db:Status-Abbrev} ${Package}\n' |
+    awk '$1 == "ii" && $2 ~ /^linux-image-[0-9].*-qcom$/ {print $2}' | sort -V | head -n -1)
+for image in $old_images; do
+    apt-get purge --yes "$image" "linux-modules-${image#linux-image-}"
+done
 apt-get clean
 
 # Ensure Hexagon DSP firmware is included and enabled, required for OD
@@ -87,6 +103,8 @@ for fw in qcom/qcs6490/cdsp.mbn qcom/qcs6490/Thundercomm/RubikPi3/adsp.mbn; do
     lsinitramfs /boot/initrd.img | grep -q "firmware/.*${fw}$" \
         || { echo "ERROR: ${fw} missing from initramfs" >&2; exit 1; }
 done
+# Generate boot entries after the surviving kernel's initramfs is in place.
+update-grub
 # END 26.04 UPGRADE HACK
 
 echo "=== Space after upgrade ==="
@@ -222,12 +240,6 @@ rm -rf /var/lib/apt/lists/*
 apt-get clean
 rm -rf /usr/share/doc
 rm -rf /usr/share/locale/
-
-# remove firmware that (probably) isn't needed
-rm -rf /usr/lib/firmware/mrvl
-rm -rf /usr/lib/firmware/mellanox
-rm -rf /usr/lib/firmware/nvidia
-rm -rf /usr/lib/firmware/intel
 
 echo "Space available after final cleanup"
 df -h
