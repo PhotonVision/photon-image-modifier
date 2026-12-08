@@ -31,18 +31,33 @@ apt-get clean
 rm -rf /usr/share/doc
 rm -rf /usr/share/locale/
 
-# Remove firmware for hardware that the rubikpi3 definitely doesn't have
-rm -rf /usr/lib/firmware/mrvl
-rm -rf /usr/lib/firmware/mellanox
-rm -rf /usr/lib/firmware/nvidia
-rm -rf /usr/lib/firmware/intel
-rm -rf /usr/lib/firmware/amd
-rm -rf /usr/lib/firmware/amdgpu
-rm -rf /usr/lib/firmware/i915
-rm -rf /usr/lib/firmware/radeon
+# Trim only firmware for hardware the Rubik Pi does not have.
+unused_firmware=(amd amdgpu i915 intel mellanox mrvl nvidia radeon)
+for vendor in "${unused_firmware[@]}"; do
+    rm -rf "/usr/lib/firmware/$vendor"
+done
 
 echo "=== Space after pre-cleanup ==="
 df -h
+
+# The image runner mounts /run as tmpfs. Keep downloaded packages and
+# mkinitramfs scratch files there instead of competing with the root filesystem.
+build_tmp=$(mktemp -d /run/photonvision-build.XXXXXX)
+trap 'rm -rf -- "$build_tmp"' EXIT
+chmod 755 "$build_tmp"
+mkdir "$build_tmp/archives"
+export TMPDIR="$build_tmp"
+export APT_CONFIG="$build_tmp/apt.conf"
+# The QCOM kernel and Dragonwing firmware depend on a versioned linux-firmware
+# package. Keep that dependency but skip unpacking the unrelated vendor files.
+{
+    printf 'Dir::Cache::archives "%s/archives";\n' "$build_tmp"
+    echo 'DPkg::Options {'
+    for vendor in "${unused_firmware[@]}"; do
+        printf '    "--path-exclude=/%sfirmware/%s/*";\n' lib/ "$vendor" usr/lib/ "$vendor"
+    done
+    echo '};'
+} > "$APT_CONFIG"
 
 # START 26.04 UPGRADE HACK
 # Pre-configure grub to avoid interactive prompts in chroot
@@ -60,13 +75,20 @@ DEBIAN_FRONTEND=noninteractive apt-get -o Dpkg::Options::="--force-overwrite" -y
 rm -f /usr/share/initramfs-tools/hooks/linux-firmware-dragonwing
 # Fix dpkg state after upgrade (some pkg configs fail in chroot)
 dpkg --configure -a 2>/dev/null || true
-apt-get --fix-broken install -y 2>/dev/null || true
-# Regenerate grub.cfg now that the kernel/initramfs are actually in place
-# (the kernel postinst ran before the initramfs existed, so grub.cfg has no entries)
-update-grub 2>/dev/null || true
-apt autoremove --purge -y
-# Remove old 24.04 kernels, keep the new 26.04 one(s)
-dpkg -l | awk '/^ii.*linux-(image|headers|modules)/{print $2}' | sort -V | head -n -1 | xargs apt-get purge --yes 2>/dev/null || true
+DEBIAN_FRONTEND=noninteractive apt-get --fix-broken install -y
+apt-get autoremove --purge -y
+
+# Keep the latest QCOM kernel and its modules, as well as the tracking metapackage.
+mapfile -t qcom_images < <(dpkg-query -W -f='${db:Status-Abbrev} ${Package}\n' |
+    awk '$1 == "ii" && $2 ~ /^linux-image-[0-9].*-qcom$/ {print $2}' | sort -V)
+if ((${#qcom_images[@]} == 0)); then
+    echo "ERROR: No QCOM kernel installed after upgrade" >&2
+    exit 1
+fi
+for image in "${qcom_images[@]:0:${#qcom_images[@]}-1}"; do
+    apt-get purge --yes "$image" "linux-modules-${image#linux-image-}"
+done
+kernel_version=${qcom_images[-1]#linux-image-}
 apt-get clean
 
 # Ensure Hexagon DSP firmware is included and enabled, required for OD
@@ -82,11 +104,14 @@ done
 EOF_DSP_HOOK
 chmod 755 /etc/initramfs-tools/hooks/qcom-dsp-firmware
 
-update-initramfs -u -k all
+update-initramfs -u -k "$kernel_version"
+lsinitramfs "/boot/initrd.img-$kernel_version" > "$build_tmp/initramfs-files"
 for fw in qcom/qcs6490/cdsp.mbn qcom/qcs6490/Thundercomm/RubikPi3/adsp.mbn; do
-    lsinitramfs /boot/initrd.img | grep -q "firmware/.*${fw}$" \
+    grep -q "firmware/.*${fw}$" "$build_tmp/initramfs-files" \
         || { echo "ERROR: ${fw} missing from initramfs" >&2; exit 1; }
 done
+# Generate boot entries after the surviving kernel's initramfs is in place.
+update-grub
 # END 26.04 UPGRADE HACK
 
 echo "=== Space after upgrade ==="
@@ -222,12 +247,6 @@ rm -rf /var/lib/apt/lists/*
 apt-get clean
 rm -rf /usr/share/doc
 rm -rf /usr/share/locale/
-
-# remove firmware that (probably) isn't needed
-rm -rf /usr/lib/firmware/mrvl
-rm -rf /usr/lib/firmware/mellanox
-rm -rf /usr/lib/firmware/nvidia
-rm -rf /usr/lib/firmware/intel
 
 echo "Space available after final cleanup"
 df -h
