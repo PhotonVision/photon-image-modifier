@@ -42,3 +42,9 @@ arm_boost=1
 dtoverlay=ov9281,cam0
 
 ##############################################################
+### PHOTONVISION STATUS LED CONFIG
+### Luma P2 has status leds on SPI0
+
+dtparam=spi=on
+
+##############################################################
