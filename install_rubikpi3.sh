@@ -217,7 +217,7 @@ systemctl disable oem-tangshan-rubikpi3-thermal.service
 cat > /usr/local/sbin/rubik-fan-max.sh << 'EOF_MAX_FAN'
 #!/bin/sh
 hwmon_dir=$(readlink -f /sys/devices/platform/pwm-fan/hwmon/hwmon*)
-echo 0 > "$hwmon_dir/pwm1_enable"
+echo 1 > "$hwmon_dir/pwm1_enable"
 echo 255 > "$hwmon_dir/pwm1"
 EOF_MAX_FAN
 
